@@ -176,3 +176,64 @@ func AllocateStructObject[T any](a *Arena, obj T) (*T, error) {
 	*ptr = obj
 	return ptr, nil
 }
+
+// AllocateSlice allocates a Go slice backed by arena memory.
+// The slice header itself may escape, but the backing array stays in arena.
+// This is useful when you need a slice-compatible interface but want arena allocation.
+func AllocateSlice[T any](a *Arena, length, capacity int32) ([]T, error) {
+	if length > capacity {
+		return nil, errors.New("length cannot exceed capacity")
+	}
+	if capacity <= 0 {
+		return nil, errors.New("capacity must be positive")
+	}
+
+	var zero T
+	elemSize := unsafe.Sizeof(zero)
+	elemAlign := unsafe.Alignof(zero)
+
+	totalSize := elemSize * uintptr(capacity)
+	ptr, err := a.AllocatePointer(totalSize + elemAlign)
+	if err != nil {
+		return nil, err
+	}
+
+	alignmentPadding := (elemAlign - (uintptr(ptr) % elemAlign)) & (elemAlign - 1)
+	alignedPtr := unsafe.Add(ptr, alignmentPadding)
+
+	slice := struct {
+		ptr unsafe.Pointer
+		len int
+		cap int
+	}{
+		ptr: alignedPtr,
+		len: int(length),
+		cap: int(capacity),
+	}
+
+	return *(*[]T)(unsafe.Pointer(&slice)), nil
+}
+
+// AllocateArray allocates a fixed-size array from the arena.
+// Returns a pointer to the array (not a slice).
+// This is more efficient than AllocateSlice when you know the size at compile time.
+func AllocateArray[T any](a *Arena, size int32) (unsafe.Pointer, error) {
+	if size <= 0 {
+		return nil, errors.New("size must be positive")
+	}
+
+	var zero T
+	elemSize := unsafe.Sizeof(zero)
+	elemAlign := unsafe.Alignof(zero)
+
+	totalSize := elemSize * uintptr(size)
+	ptr, err := a.AllocatePointer(totalSize + elemAlign)
+	if err != nil {
+		return nil, err
+	}
+
+	alignmentPadding := (elemAlign - (uintptr(ptr) % elemAlign)) & (elemAlign - 1)
+	alignedPtr := unsafe.Add(ptr, alignmentPadding)
+
+	return alignedPtr, nil
+}

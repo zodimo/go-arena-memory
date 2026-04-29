@@ -176,6 +176,56 @@ arena.ResetEphemeralMemory()
 frameData, _ := mem.NewMemArrayInArena[RenderCommand](arena, 1000)
 ```
 
+### Low-Level Allocation Helpers
+
+For more control over memory layout, use the low-level allocation helpers:
+
+**AllocateSlice**: Creates a Go slice backed by arena memory
+
+```go
+// Allocate a slice with length 100 and capacity 1000
+slice, err := mem.AllocateSlice[int](arena, 100, 1000)
+if err != nil {
+    log.Fatal(err)
+}
+
+// Use like a normal slice
+slice[0] = 42
+slice = append(slice, 100) // Note: append may allocate if capacity exceeded
+```
+
+**AllocateArray**: Allocates a fixed-size array
+
+```go
+// Allocate array of 1000 ints
+ptr, err := mem.AllocateArray[int](arena, 1000)
+if err != nil {
+    log.Fatal(err)
+}
+
+// Access as array via pointer
+arr := (*[1000]int)(ptr)
+arr[0] = 42
+```
+
+**AllocateStruct**: Allocates a single struct with proper alignment
+
+```go
+type Config struct {
+    Width  int
+    Height int
+    Title  string
+}
+
+config, err := mem.AllocateStruct[Config](arena)
+if err != nil {
+    log.Fatal(err)
+}
+
+config.Width = 1920
+config.Height = 1080
+```
+
 ## Build Modes
 
 ### Debug Build (Default)
@@ -215,6 +265,43 @@ go test -race ./...
 | `Reset` | O(1) | 0 |
 | `RemoveSwapback` | O(1) | 0 |
 
+### Benchmark Results
+
+Example benchmark results on Intel Core Ultra 9 185H:
+
+```
+goos: linux
+goarch: amd64
+pkg: github.com/zodimo/go-arena-memory/mem
+cpu: Intel(R) Core(TM) Ultra 9 185H
+BenchmarkMemArray_Add-22                          785568              1447 ns/op               0 B/op          0 allocs/op
+BenchmarkMemArray_Get-22                        930247946                1.229 ns/op           0 B/op          0 allocs/op
+BenchmarkMemArray_Set-22                        801746882                1.412 ns/op           0 B/op          0 allocs/op
+BenchmarkMemArray_Reset-22                      1000000000               0.2845 ns/op          0 B/op          0 allocs/op
+BenchmarkArena_Allocate-22                      286258008                4.177 ns/op           0 B/op          0 allocs/op
+BenchmarkArena_AllocateStruct-22                266928526                4.458 ns/op           0 B/op          0 allocs/op
+BenchmarkAllocateSlice-22                       235937142                4.978 ns/op           0 B/op          0 allocs/op
+BenchmarkAllocateArray-22                       239979508                5.017 ns/op           0 B/op          0 allocs/op
+BenchmarkComparison_StandardSlice/StandardSlice-22               4703487               240.4 ns/op             0 B/op          0 allocs/op
+BenchmarkComparison_StandardSlice/MemArray-22                     798170              1407 ns/op               0 B/op          0 allocs/op
+BenchmarkMemArray_SequentialAccess-22                             104893             11434 ns/op               0 B/op          0 allocs/op
+BenchmarkMemArray_RandomAccess-22                                 984949              1234 ns/op               0 B/op          0 allocs/op
+BenchmarkArena_ResetEphemeral-22                                1000000000               0.1947 ns/op          0 B/op          0 allocs/op
+BenchmarkMemArray_RemoveSwapback/RemoveSwapback-22                535393              2259 ns/op               0 B/op          0 allocs/op
+BenchmarkMemArray_GrowShrink/Grow-22                            1000000000               1.138 ns/op           0 B/op          0 allocs/op
+BenchmarkMemArray_GrowShrink/Shrink-22                          775909017                1.461 ns/op           0 B/op          0 allocs/op
+BenchmarkAllocationOverhead/ArenaAllocation-22                   8027527               149.7 ns/op           152 B/op          4 allocs/op
+BenchmarkAllocationOverhead/StandardAllocation-22               1000000000               0.1152 ns/op          0 B/op          0 allocs/op
+PASS
+ok      github.com/zodimo/go-arena-memory/mem   22.256s
+```
+
+Run benchmarks yourself:
+
+```bash
+go test -bench=. -benchmem ./mem/
+```
+
 ## Memory Layout
 
 The arena uses 64-byte cache-line alignment by default to ensure:
@@ -251,6 +338,8 @@ See [SAFETY.md](SAFETY.md) for detailed safety documentation.
 - `NewArenaWithSizeUnsafe(size int) *Arena` - Create arena (panics on error)
 - `Allocate(size uintptr) (uintptr, error)` - Allocate raw bytes
 - `AllocateStruct[T](arena) (*T, error)` - Allocate typed struct
+- `AllocateSlice[T](arena, length, capacity) ([]T, error)` - Allocate slice backed by arena
+- `AllocateArray[T](arena, size) (unsafe.Pointer, error)` - Allocate fixed-size array
 - `InitializePersistentMemory()` - Mark persistent/ephemeral boundary
 - `ResetEphemeralMemory()` - Reset ephemeral region (O(1))
 
