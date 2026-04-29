@@ -93,14 +93,37 @@ func NewArena(memory []byte, options ...ArenaOption) (*Arena, error) {
 // Allocate attempts to allocate a block of memory of the given size from the arena.
 // It returns the address of the allocated memory and an error if the allocation fails.
 func (a *Arena) Allocate(size uintptr) (uintptr, error) {
-	nextAllocOffset := a.NextAllocation + ((a.CacheLineSize - ((a.NextAllocation + size) % a.CacheLineSize)) & (a.CacheLineSize - 1)) + size
-	if a.NextAllocation+size <= a.Capacity {
-		thisAllocationOffset := a.Memory + a.NextAllocation
-		a.NextAllocation = nextAllocOffset
-		return thisAllocationOffset, nil
-	} else {
+	// Calculate alignment padding to ensure cache-line alignment
+	alignmentPadding := (a.CacheLineSize - (a.NextAllocation % a.CacheLineSize)) & (a.CacheLineSize - 1)
+	alignedOffset := a.NextAllocation + alignmentPadding
+	nextAllocOffset := alignedOffset + size
+
+	// Check capacity against the actual end offset (including alignment padding)
+	if nextAllocOffset > a.Capacity {
 		return 0, errors.New("arena capacity exceeded: cannot allocate required memory")
 	}
+
+	// Return the aligned allocation address
+	thisAllocationOffset := a.Memory + alignedOffset
+	a.NextAllocation = nextAllocOffset
+	return thisAllocationOffset, nil
+}
+
+// AllocatePointer allocates memory and returns an unsafe.Pointer derived from basePtr.
+// This maintains pointer provenance for race detector safety.
+func (a *Arena) AllocatePointer(size uintptr) (unsafe.Pointer, error) {
+	alignmentPadding := (a.CacheLineSize - (a.NextAllocation % a.CacheLineSize)) & (a.CacheLineSize - 1)
+	alignedOffset := a.NextAllocation + alignmentPadding
+	nextAllocOffset := alignedOffset + size
+
+	if nextAllocOffset > a.Capacity {
+		return nil, errors.New("arena capacity exceeded: cannot allocate required memory")
+	}
+
+	// Use unsafe.Add to maintain pointer provenance for race detector
+	ptr := unsafe.Add(unsafe.Pointer(a.basePtr), alignedOffset)
+	a.NextAllocation = nextAllocOffset
+	return ptr, nil
 }
 
 func (a *Arena) Array_Allocate_Arena(capacity int32, itemSize uint32) (uintptr, error) {

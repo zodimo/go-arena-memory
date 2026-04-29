@@ -3,99 +3,123 @@ package mem
 import (
 	"errors"
 	"fmt"
+	"unsafe"
 )
 
-// ClaySlice represents the non-owning reference structure (arrayName##Slice)
-// used throughout Clay to point to a sub-range of any backing array.
+// MemSlice represents a non-owning reference to a sub-range of a MemArray.
 type MemSlice[T any] struct {
-	internalArray []T
+	data     unsafe.Pointer
+	length   int32
+	capacity int32
+	elemSize uintptr
 }
 
-func (c *MemSlice[T]) InternalArray() []T {
-	return c.internalArray
+// InternalArray returns a Go slice view of the MemSlice.
+// This creates a slice header but does not allocate new memory.
+func (s *MemSlice[T]) InternalArray() []T {
+	if s.data == nil || s.length == 0 {
+		return nil
+	}
+	slice := struct {
+		ptr unsafe.Pointer
+		len int
+		cap int
+	}{
+		ptr: s.data,
+		len: int(s.length),
+		cap: int(s.capacity),
+	}
+	return *(*[]T)(unsafe.Pointer(&slice))
 }
 
 func (s *MemSlice[T]) Capacity() int32 {
-	return int32(cap(s.internalArray))
+	return s.capacity
 }
+
 func (s *MemSlice[T]) Grow(length int32) {
-	if s.Length()+length > s.Capacity() {
-		panic(fmt.Sprintf("MemSlice.Grow capacity exceeded: %d + %d > %d", s.Length(), length, s.Capacity()))
+	if s.length+length > s.capacity {
+		panic(fmt.Sprintf("MemSlice.Grow capacity exceeded: %d + %d > %d", s.length, length, s.capacity))
 	}
-	s.internalArray = s.internalArray[:s.Length()+length]
+	s.length += length
 }
 
 func (s *MemSlice[T]) Shrink(length int32) {
-	if s.Length() < length {
-		panic(fmt.Sprintf("MemSlice.Shrink length is greater than the array length: %d < %d", s.Length(), length))
+	if s.length < length {
+		panic(fmt.Sprintf("MemSlice.Shrink length is greater than the slice length: %d < %d", s.length, length))
 	}
-	s.internalArray = s.internalArray[:s.Length()-length]
+	s.length -= length
 }
+
 func (s *MemSlice[T]) Length() int32 {
-	return int32(len(s.internalArray))
+	return s.length
 }
 
 func NewMemSlice[T any](length int32) MemSlice[T] {
-	initialSlice := make([]T, length)
+	var zero T
+	elemSize := unsafe.Sizeof(zero)
+	data := make([]T, length)
 	return MemSlice[T]{
-		internalArray: initialSlice,
+		data:     unsafe.Pointer(&data[0]),
+		length:   length,
+		capacity: length,
+		elemSize: elemSize,
 	}
 }
 
 func NewMemSliceWithData[T any](array []T) MemSlice[T] {
+	var zero T
+	elemSize := unsafe.Sizeof(zero)
+	if len(array) == 0 {
+		return MemSlice[T]{
+			data:     nil,
+			length:   0,
+			capacity: 0,
+			elemSize: elemSize,
+		}
+	}
 	return MemSlice[T]{
-		internalArray: array,
+		data:     unsafe.Pointer(&array[0]),
+		length:   int32(len(array)),
+		capacity: int32(cap(array)),
+		elemSize: elemSize,
 	}
 }
 
 func MSlice_Set[T any](slice *MemSlice[T], index int32, item T) {
-	if !rangeCheck(index, slice.Length()) {
-		message := fmt.Sprintf("MemSlice.MSlice_Set index: %d, slice.Length(): %d\n", index, slice.Length())
-		// fmt.Println(message)
-		panic(message)
-		// return
+	if !rangeCheck(index, slice.length) {
+		panic(fmt.Sprintf("MemSlice.MSlice_Set index: %d, length: %d", index, slice.length))
 	}
-	internalArray := slice.InternalArray()
-	internalArray[index] = item
+	offset := uintptr(index) * slice.elemSize
+	ptr := (*T)(unsafe.Add(slice.data, offset))
+	*ptr = item
 }
 
 func MSlice_Get[T any](slice *MemSlice[T], index int32) *T {
-	if !rangeCheck(index, slice.Length()) {
-		message := fmt.Sprintf("MemSlice.MSlice_Get index: %d, slice.Length(): %d\n", index, slice.Length())
-		// fmt.Println(message)
-		panic(message)
-		// return nil
+	if !rangeCheck(index, slice.length) {
+		panic(fmt.Sprintf("MemSlice.MSlice_Get index: %d, length: %d", index, slice.length))
 	}
-	internalArray := slice.InternalArray()
-	return &internalArray[index]
+	offset := uintptr(index) * slice.elemSize
+	return (*T)(unsafe.Add(slice.data, offset))
 }
 
 func MSlice_GetValue[T any](slice *MemSlice[T], index int32) T {
-	if !rangeCheck(index, slice.Length()) {
-		message := fmt.Sprintf("MemSlice.MSlice_GetValue index: %d, slice.Length(): %d\n", index, slice.Length())
-		// fmt.Println(message)
-		panic(message)
-		// zero := new(T)
-		// return *zero
+	if !rangeCheck(index, slice.length) {
+		panic(fmt.Sprintf("MemSlice.MSlice_GetValue index: %d, length: %d", index, slice.length))
 	}
-	internalArray := slice.InternalArray()
-	return internalArray[index]
+	offset := uintptr(index) * slice.elemSize
+	return *(*T)(unsafe.Add(slice.data, offset))
 }
 
 func MArray_GetSlice[T any](array *MemArray[T], start int32, end int32) []T {
-	// Convert end (exclusive) to segmentLength
 	segmentLength := end - start
 	slice, err := CreateSliceFromRange[T](array, start, segmentLength)
 	if err != nil {
 		panic(err)
 	}
-	internalArray := slice.InternalArray()
-	return internalArray
+	return slice.InternalArray()
 }
 
-// CreateSliceFromRange simulates the process of creating a non-owning slice
-// reference (e.g., ElementConfigs slice) from a larger ClayArray.
-// It performs bounds checking and returns the non-owning ClaySlice.
+// CreateSliceFromRange creates a non-owning slice reference from a MemArray.
 // startOffset: the starting index in the base array
 // segmentLength: the length of the slice to create (not an end index)
 func CreateSliceFromRange[T any](baseArray *MemArray[T], startOffset int32, segmentLength int32) (MemSlice[T], error) {
@@ -105,31 +129,30 @@ func CreateSliceFromRange[T any](baseArray *MemArray[T], startOffset int32, segm
 	if startOffset < 0 {
 		return MemSlice[T]{}, errors.New("startOffset cannot be negative")
 	}
-	// Check against capacity since slices can reference uninitialized capacity
 	if startOffset+segmentLength > baseArray.Capacity() {
-		return MemSlice[T]{}, fmt.Errorf("slice range exceeds the bounds of the base array: startOffset %d + segmentLength %d > capacity %d", startOffset, segmentLength, baseArray.Capacity())
+		return MemSlice[T]{}, fmt.Errorf("slice range exceeds bounds: startOffset %d + segmentLength %d > capacity %d", startOffset, segmentLength, baseArray.Capacity())
 	}
 
-	// The key implementation: the Go slice expression creates a reference (internalArray)
-	// that points to the segment of the base array's memory, achieving the "non-owning reference" pattern.
-	// The internalArray field in the ClaySlice now holds a pointer to the start of the segment.
-	segmentView := baseArray.InternalArray()[startOffset : startOffset+segmentLength]
+	var zero T
+	elemSize := unsafe.Sizeof(zero)
+	baseData := baseArray.InternalArray()
+	startPtr := unsafe.Add(baseData, uintptr(startOffset)*elemSize)
 
 	return MemSlice[T]{
-		internalArray: segmentView,
+		data:     startPtr,
+		length:   segmentLength,
+		capacity: baseArray.Capacity() - startOffset,
+		elemSize: elemSize,
 	}, nil
 }
 
 func (slice MemSlice[T]) Get(index int32) T {
-	if !rangeCheck(index, slice.Length()) {
-		// message := fmt.Sprintf("MemSlice.Get index: %d, slice.Length: %d\n", index, slice.Length)
-		// fmt.Println(message)
-		// panic(message)
-		zero := new(T)
-		return *zero
+	if !rangeCheck(index, slice.length) {
+		var zero T
+		return zero
 	}
-	internalArray := slice.InternalArray()
-	return internalArray[index]
+	offset := uintptr(index) * slice.elemSize
+	return *(*T)(unsafe.Add(slice.data, offset))
 }
 
 func MSlice_Grow[T any](slice *MemSlice[T], length int32) {

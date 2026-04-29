@@ -139,7 +139,7 @@ func TestMemArray_Get(t *testing.T) {
 
 		*ptr = 100
 		if MArray_GetValue(&arr, 0) != 100 {
-			t.Errorf("expected InternalArray[0] = 100 after modification, got %d", arr.InternalArray()[0])
+			t.Errorf("expected element 0 = 100 after modification, got %d", MArray_GetValue(&arr, 0))
 		}
 	})
 }
@@ -230,7 +230,7 @@ func TestMArray_Add(t *testing.T) {
 			t.Errorf("expected Length = 1, got %d", arr.Length())
 		}
 		if MArray_GetValue(&arr, 0) != 42 {
-			t.Errorf("expected InternalArray[0] = 42, got %d", arr.InternalArray()[0])
+			t.Errorf("expected element 0 = 42, got %d", MArray_GetValue(&arr, 0))
 		}
 	})
 

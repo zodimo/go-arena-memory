@@ -61,7 +61,11 @@ func TestArena_Allocate(t *testing.T) {
 			t.Errorf("expected address to be non-zero, got %d", address)
 		}
 
-		expectedOffset := ((arena.CacheLineSize - ((arena.NextAllocation + 100) % arena.CacheLineSize)) & (arena.CacheLineSize - 1)) + 100
+		// Allocation at offset 0 with size 100:
+		// - alignmentPadding = (64 - (0 % 64)) & 63 = 0
+		// - alignedOffset = 0 + 0 = 0
+		// - nextAllocOffset = 0 + 100 = 100
+		expectedOffset := uintptr(100)
 
 		if arena.NextAllocation != expectedOffset {
 			t.Errorf("expected NextAllocation to be %d, got %d", expectedOffset, arena.NextAllocation)
@@ -71,8 +75,6 @@ func TestArena_Allocate(t *testing.T) {
 	t.Run("allocates multiple blocks sequentially", func(t *testing.T) {
 		memory := make([]byte, 1024)
 		arena, _ := NewArena(memory)
-
-		initialOffset := arena.NextAllocation
 
 		block1, err1 := arena.Allocate(50)
 		if err1 != nil {
@@ -91,7 +93,15 @@ func TestArena_Allocate(t *testing.T) {
 			t.Errorf("expected block2 to be non-zero, got %d", block2)
 		}
 
-		expectedOffset := initialOffset + 64 + 128
+		// Block 1: 50 bytes from offset 0
+		// - alignmentPadding = (64 - (0 % 64)) & 63 = 0
+		// - nextAllocOffset = 0 + 0 + 50 = 50
+		//
+		// Block 2: 100 bytes from offset 50
+		// - alignmentPadding = (64 - (50 % 64)) & 63 = 14
+		// - alignedOffset = 50 + 14 = 64
+		// - nextAllocOffset = 64 + 100 = 164
+		expectedOffset := uintptr(164)
 
 		if arena.NextAllocation != expectedOffset {
 			t.Errorf("expected NextAllocation %d, got %d", expectedOffset, arena.NextAllocation)
@@ -156,6 +166,146 @@ func TestArena_Allocate(t *testing.T) {
 			if buffer2[i] != byte(i) {
 				t.Errorf("expected buffer2[%d] = %d, got %d", i, i, buffer2[i])
 			}
+		}
+	})
+
+	t.Run("alignment padding correctly included in capacity check", func(t *testing.T) {
+		// This test verifies that alignment padding is correctly included in the capacity check
+		memory := make([]byte, 128)
+		arena, _ := NewArena(memory)
+
+		// First, allocate 65 bytes at offset 0 (no padding needed at offset 0)
+		// This succeeds and leaves us at offset 65
+		_, err := arena.Allocate(65)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		// Now at offset 65. Try to allocate 64 more bytes:
+		// - Current offset: 65
+		// - Alignment padding to next 64-byte boundary: (64 - (65 % 64)) & 63 = (64 - 1) & 63 = 63
+		// - Aligned offset: 65 + 63 = 128
+		// - End offset: 128 + 64 = 192
+		// - 192 > 128 (capacity), so this should FAIL
+		_, err2 := arena.Allocate(64)
+		if err2 == nil {
+			t.Fatal("expected error when allocation+padding exceeds capacity, got nil")
+		}
+	})
+
+	t.Run("exact fit with no padding required", func(t *testing.T) {
+		// Allocate exactly 64 bytes at offset 0 - should fit perfectly
+		memory := make([]byte, 128)
+		arena, _ := NewArena(memory)
+
+		addr, err := arena.Allocate(64)
+		if err != nil {
+			t.Fatalf("expected no error for exact fit, got %v", err)
+		}
+		if addr == 0 {
+			t.Fatal("expected non-zero address")
+		}
+
+		// Next allocation should work with remaining 64 bytes
+		_, err2 := arena.Allocate(64)
+		if err2 != nil {
+			t.Fatalf("expected no error for second exact fit, got %v", err2)
+		}
+
+		// Third allocation should fail
+		_, err3 := arena.Allocate(1)
+		if err3 == nil {
+			t.Fatal("expected error when arena is full")
+		}
+	})
+
+	t.Run("alignment padding scenario", func(t *testing.T) {
+		// Test scenario where alignment padding is needed
+		memory := make([]byte, 256)
+		arena, _ := NewArena(memory)
+
+		// Allocate 1 byte - goes to aligned offset 0
+		_, err := arena.Allocate(1)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		// Now at offset 1. Allocate 1 more byte:
+		// - Current offset: 1
+		// - Alignment padding to next 64-byte boundary: (64 - (1 % 64)) & 63 = 63
+		// - Aligned offset: 1 + 63 = 64
+		// - End offset: 64 + 1 = 65
+		_, err2 := arena.Allocate(1)
+		if err2 != nil {
+			t.Fatalf("unexpected error: %v", err2)
+		}
+
+		// Verify offset is now at 65 (64 aligned + 1 byte)
+		if arena.NextAllocation != 65 {
+			t.Errorf("expected NextAllocation at 65, got %d", arena.NextAllocation)
+		}
+	})
+
+	t.Run("sequential allocations track offsets correctly", func(t *testing.T) {
+		memory := make([]byte, 1024)
+		arena, _ := NewArena(memory)
+		expectedOffset := uintptr(0)
+
+		// Multiple small allocations
+		for i := 0; i < 10; i++ {
+			addr, err := arena.Allocate(10)
+			if err != nil {
+				t.Fatalf("allocation %d failed: %v", i, err)
+			}
+
+			// Calculate expected alignment for START of allocation
+			// (not end, as the old buggy code did)
+			padding := (arena.CacheLineSize - (expectedOffset % arena.CacheLineSize)) & (arena.CacheLineSize - 1)
+			alignedOffset := expectedOffset + padding
+			expectedAddr := arena.Memory + alignedOffset
+
+			if addr != expectedAddr {
+				t.Errorf("allocation %d: expected address %d, got %d", i, expectedAddr, addr)
+			}
+
+			expectedOffset = alignedOffset + 10
+		}
+
+		if arena.NextAllocation != expectedOffset {
+			t.Errorf("final NextAllocation: expected %d, got %d", expectedOffset, arena.NextAllocation)
+		}
+	})
+
+	t.Run("zero size allocation", func(t *testing.T) {
+		memory := make([]byte, 1024)
+		arena, _ := NewArena(memory)
+
+		// Zero-size allocation should still work (just alignment)
+		_, err := arena.Allocate(0)
+		if err != nil {
+			t.Fatalf("unexpected error for zero-size allocation: %v", err)
+		}
+	})
+
+	t.Run("boundary at exact capacity after alignment", func(t *testing.T) {
+		// Test that we correctly reject allocations where the aligned end
+		// exactly equals capacity (should be allowed)
+		memory := make([]byte, 128)
+		arena, _ := NewArena(memory)
+
+		// Try to allocate exactly 128 bytes with default 64-byte alignment
+		// This should succeed because no padding is needed at offset 0
+		addr, err := arena.Allocate(128)
+		if err != nil {
+			t.Fatalf("expected success for exact capacity, got %v", err)
+		}
+		if addr == 0 {
+			t.Fatal("expected non-zero address")
+		}
+
+		// Arena should now be exactly full
+		if arena.NextAllocation != 128 {
+			t.Errorf("expected NextAllocation=128, got %d", arena.NextAllocation)
 		}
 	})
 }
