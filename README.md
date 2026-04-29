@@ -176,6 +176,88 @@ arena.ResetEphemeralMemory()
 frameData, _ := mem.NewMemArrayInArena[RenderCommand](arena, 1000)
 ```
 
+### Using HashMaps
+
+The package provides a zero-allocation hashmap implementation using separate chaining:
+
+**Creating a HashMap**
+
+```go
+// Create hashmap context with arena-backed arrays
+htx := &mem.HashMapContext[string]{
+    // Internal storage for hash items
+    HashMapInternal: *mem.NewMemArrayInArenaUnsafe[mem.HashMapItem[string]](arena, 1000),
+    // Bucket array initialized with -1 (empty bucket marker)
+    HashMap: *mem.NewMemArrayInArenaUnsafe[int32](arena, 100,
+        mem.MemArrayWithIsHashmap[int32](),
+        mem.MemArrayWithZeroValue[int32](-1)),
+    Generation: 0,
+}
+```
+
+**Adding Items**
+
+```go
+// Hash your key
+elementId := mem.HashString("my-key", 0)
+
+// Add to hashmap
+value := "my-value"
+item, err := mem.AddHashMapItem(htx, elementId, &value)
+if err != nil {
+    log.Fatal(err)
+}
+```
+
+**Retrieving Items**
+
+```go
+// Get by ID
+item, found := mem.GetHashMapItem[string](htx, elementId.Id)
+if found {
+    fmt.Println(*item.Element) // "my-value"
+}
+```
+
+**Deleting Items**
+
+```go
+// Remove an item
+deleted, found := mem.DeleteHashMapItem[string](htx, elementId.Id)
+if found {
+    fmt.Printf("Deleted: %s\n", *deleted.Element)
+}
+```
+
+**Iterating Over Items**
+
+```go
+// Iterate all items (Go 1.23+ range-over-func)
+for idx, item := range mem.IterateHashMap(htx) {
+    fmt.Printf("%d: %s = %s\n", idx, item.ElementId.StringId, *item.Element)
+}
+```
+
+**Generation Tracking**
+
+HashMaps support generation-based updates for frame-coherent caching:
+
+```go
+// First generation - add items
+htx.Generation = 0
+item1, _ := mem.AddHashMapItem(htx, hash1, &val1)
+// item1.Generation == 1
+
+// Same-generation update is rejected (prevents double-update)
+_, err := mem.AddHashMapItem(htx, hash1, &val2)
+// err != nil - "multiple collisions this frame"
+
+// New generation - update allowed
+htx.Generation = 1
+item2, _ := mem.AddHashMapItem(htx, hash1, &val2)
+// item2.Generation == 2
+```
+
 ### Low-Level Allocation Helpers
 
 For more control over memory layout, use the low-level allocation helpers:

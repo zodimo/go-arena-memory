@@ -329,3 +329,139 @@ func BenchmarkAllocationOverhead(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkHashMap_Add benchmarks adding items to a hashmap
+func BenchmarkHashMap_Add(b *testing.B) {
+	arena, _ := NewArenaWithSize(1024 * 1024)
+	htx := &HashMapContext[int]{
+		HashMapInternal: *NewMemArrayInArenaUnsafe[HashMapItem[int]](arena, 10000),
+		HashMap:         *NewMemArrayInArenaUnsafe[int32](arena, 100, MemArrayWithIsHashmap[int32](), MemArrayWithZeroValue[int32](-1)),
+		Generation:      0,
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		htx.HashMapInternal.Reset()
+		htx.HashMap.Reset()
+		htx.Generation = 0
+
+		for j := uint32(0); j < 100; j++ {
+			val := int(j)
+			hash := HashNumber(j, 0)
+			_, _ = AddHashMapItem(htx, hash, &val)
+		}
+	}
+}
+
+// BenchmarkHashMap_Get benchmarks retrieving items from a hashmap
+func BenchmarkHashMap_Get(b *testing.B) {
+	arena, _ := NewArenaWithSize(1024 * 1024)
+	htx := &HashMapContext[int]{
+		HashMapInternal: *NewMemArrayInArenaUnsafe[HashMapItem[int]](arena, 10000),
+		HashMap:         *NewMemArrayInArenaUnsafe[int32](arena, 100, MemArrayWithIsHashmap[int32](), MemArrayWithZeroValue[int32](-1)),
+		Generation:      0,
+	}
+
+	// Pre-populate
+	hashes := make([]HashElementId, 100)
+	for j := uint32(0); j < 100; j++ {
+		val := int(j)
+		hash := HashNumber(j, 0)
+		hashes[j] = hash
+		_, _ = AddHashMapItem(htx, hash, &val)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for _, hash := range hashes {
+			_, _ = GetHashMapItem[int](htx, hash.Id)
+		}
+	}
+}
+
+// BenchmarkHashMap_Delete benchmarks deleting items from a hashmap
+func BenchmarkHashMap_Delete(b *testing.B) {
+	arena, _ := NewArenaWithSize(1024 * 1024)
+	htx := &HashMapContext[int]{
+		HashMapInternal: *NewMemArrayInArenaUnsafe[HashMapItem[int]](arena, 10000),
+		HashMap:         *NewMemArrayInArenaUnsafe[int32](arena, 100, MemArrayWithIsHashmap[int32](), MemArrayWithZeroValue[int32](-1)),
+		Generation:      0,
+	}
+
+	// Pre-populate
+	hashes := make([]HashElementId, 100)
+	for j := uint32(0); j < 100; j++ {
+		val := int(j)
+		hash := HashNumber(j, 0)
+		hashes[j] = hash
+		_, _ = AddHashMapItem(htx, hash, &val)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		// Reset hashmap
+		htx.HashMapInternal.Reset()
+		htx.HashMap.Reset()
+		htx.Generation = 0
+		for _, hash := range hashes {
+			val := int(hash.Id)
+			_, _ = AddHashMapItem(htx, hash, &val)
+		}
+		b.StartTimer()
+
+		// Delete half the items
+		for j := 0; j < 50; j++ {
+			_, _ = DeleteHashMapItem[int](htx, hashes[j].Id)
+		}
+	}
+}
+
+// BenchmarkHashMap_Iterate benchmarks iterating over a hashmap
+func BenchmarkHashMap_Iterate(b *testing.B) {
+	arena, _ := NewArenaWithSize(1024 * 1024)
+	htx := &HashMapContext[int]{
+		HashMapInternal: *NewMemArrayInArenaUnsafe[HashMapItem[int]](arena, 10000),
+		HashMap:         *NewMemArrayInArenaUnsafe[int32](arena, 100, MemArrayWithIsHashmap[int32](), MemArrayWithZeroValue[int32](-1)),
+		Generation:      0,
+	}
+
+	// Pre-populate with 100 items
+	for j := uint32(0); j < 100; j++ {
+		val := int(j)
+		hash := HashNumber(j, 0)
+		_, _ = AddHashMapItem(htx, hash, &val)
+	}
+
+	b.ResetTimer()
+	sum := 0
+	for i := 0; i < b.N; i++ {
+		for _, item := range IterateHashMap(htx) {
+			sum += *item.Element
+		}
+	}
+	_ = sum
+}
+
+// BenchmarkHashMap_Collision benchmarks hashmap operations with high collision rate
+func BenchmarkHashMap_Collision(b *testing.B) {
+	b.Run("AddWithCollisions", func(b *testing.B) {
+		for i := 0; i < b.N; i++ {
+			b.StopTimer()
+			arena, _ := NewArenaWithSize(1024 * 1024)
+			htx := &HashMapContext[int]{
+				HashMapInternal: *NewMemArrayInArenaUnsafe[HashMapItem[int]](arena, 10000),
+				HashMap:         *NewMemArrayInArenaUnsafe[int32](arena, 10, MemArrayWithIsHashmap[int32](), MemArrayWithZeroValue[int32](-1)),
+				Generation:      0,
+			}
+			b.StartTimer()
+
+			// Add 50 items to 10 buckets (5 items per bucket average)
+			for j := uint32(0); j < 50; j++ {
+				val := int(j)
+				hash := HashNumber(j, 0)
+				_, _ = AddHashMapItem(htx, hash, &val)
+			}
+		}
+	})
+}

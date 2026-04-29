@@ -1,6 +1,9 @@
 package mem
 
-import "errors"
+import (
+	"errors"
+	"iter"
+)
 
 type HashMapContext[T any] struct {
 	HashMapInternal MemArray[HashMapItem[T]]
@@ -62,6 +65,8 @@ func GetHashMapItem[T any](htx *HashMapContext[T], id uint32) (*HashMapItem[T], 
 	// Perform modulo with uint32 first to avoid negative results, then cast to int32
 	hashBucket := int32(id % uint32(htx.HashMap.Capacity()))
 
+	boundsCheck(hashBucket, htx.HashMap.Capacity())
+
 	elementIndex := MArray_GetValue(&htx.HashMap, hashBucket)
 	for elementIndex != -1 {
 		hashEntry := MArray_Get[HashMapItem[T]](&htx.HashMapInternal, elementIndex)
@@ -72,4 +77,63 @@ func GetHashMapItem[T any](htx *HashMapContext[T], id uint32) (*HashMapItem[T], 
 	}
 
 	return nil, false
+}
+
+// DeleteHashMapItem removes an item from the hashmap by its ID.
+// Returns the deleted item and true if found, nil and false otherwise.
+func DeleteHashMapItem[T any](htx *HashMapContext[T], id uint32) (*HashMapItem[T], bool) {
+	hashBucket := int32(id % uint32(htx.HashMap.Capacity()))
+
+	boundsCheck(hashBucket, htx.HashMap.Capacity())
+
+	var previousIndex int32 = -1
+	elementIndex := MArray_GetValue(&htx.HashMap, hashBucket)
+
+	for elementIndex != -1 {
+		hashEntry := MArray_Get[HashMapItem[T]](&htx.HashMapInternal, elementIndex)
+
+		if hashEntry.ElementId.Id == id {
+			if previousIndex == -1 {
+				// Item is at the head of the chain, update bucket pointer
+				MArray_Set(&htx.HashMap, hashBucket, hashEntry.NextIndex)
+			} else {
+				// Item is in the middle/end of chain, bypass it
+				previousEntry := MArray_Get[HashMapItem[T]](&htx.HashMapInternal, previousIndex)
+				previousEntry.NextIndex = hashEntry.NextIndex
+			}
+
+			// Return the entry before clearing it
+			removed := *hashEntry
+
+			// Mark the entry as deleted by setting ElementId to 0
+			hashEntry.ElementId = HashElementId{}
+			hashEntry.Element = nil
+
+			return &removed, true
+		}
+
+		previousIndex = elementIndex
+		elementIndex = hashEntry.NextIndex
+	}
+
+	return nil, false
+}
+
+// IterateHashMap returns an iterator over all items in the hashmap.
+// The iterator yields index-item pairs, skipping deleted items.
+// Compatible with Go 1.23+ range-over-func syntax.
+func IterateHashMap[T any](htx *HashMapContext[T]) iter.Seq2[int32, *HashMapItem[T]] {
+	return func(yield func(int32, *HashMapItem[T]) bool) {
+		for i := int32(0); i < htx.HashMapInternal.Length(); i++ {
+			item := MArray_Get[HashMapItem[T]](&htx.HashMapInternal, i)
+
+			if item.ElementId.Id == 0 {
+				continue
+			}
+
+			if !yield(i, item) {
+				return
+			}
+		}
+	}
 }
